@@ -5,12 +5,36 @@
 	import type { Page } from '$lib/types/Page';
 	import type { Picture as PictureDoc } from '$lib/types/Picture';
 	import { typedKeys } from '$lib/utils/typedKeys';
+	import { ACCEPTED_IMAGE_INPUT, suggestPhotoName } from '$lib/utils/photoUpload';
+	import { readApiError, uploadPendingImage } from '$lib/utils/clientPhotoUpload';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
 
-	const cmsPages = data.pages as Page[];
+	const cmsPages = $derived(data.pages as Page[]);
 	let cmsPhotos = $state<PictureDoc[]>(data.photos);
+	const eshopProducts = $derived(data.products);
+	const eshopStats = $derived({
+		active: eshopProducts.filter((p) => p.state === 'published' && p.stock > 0).length,
+		draft: eshopProducts.filter((p) => p.state === 'draft').length,
+		soldOut: eshopProducts.filter((p) => p.state === 'published' && p.stock === 0).length,
+	});
+
+	const FIELD_LABELS: Record<string, string> = {
+		'search-engine-description': 'Description Google (SEO)',
+		background: 'Image de bannière (fond de page)',
+		'eshop-description': "Texte d'introduction des ventes",
+		'e-shop': 'Image de la section Ventes',
+		'photo-garde': 'Photo de couverture',
+		discover: 'Image « Découvrir »',
+		move: 'Image « Déplacement »',
+		presentation: 'Présentation',
+		'pricing-disclaimer-title': 'Titre des mentions tarifaires',
+		'pricing-disclaimer-fabric': 'Mention tissus',
+		'pricing-disclaimer-finishing': 'Mention finitions',
+		'pricing-disclaimer-supplies': 'Mention fournitures',
+		'pricing-disclaimer-note': 'Note en bas des tarifs',
+	};
 
 	const selectedId = $derived(page.url.searchParams.get('pageId'));
 	const selectedPage = $derived(cmsPages.find((p) => p._id === selectedId));
@@ -31,6 +55,9 @@
 	}
 
 	function humanize(key: string) {
+		if (key in FIELD_LABELS) {
+			return FIELD_LABELS[key];
+		}
 		const spaced = key.replace(/-/g, ' ').trim();
 		return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 	}
@@ -272,6 +299,7 @@
 	// The open picker is reflected in the URL (?picker=<field key>) so it survives
 	// reloads, is shareable, and the browser Back button closes it.
 	let pickerSearch = $state('');
+	let pickerError = $state('');
 	let uploading = $state<Record<string, boolean>>({});
 
 	const picker = $derived.by(() => {
@@ -286,6 +314,7 @@
 
 	function openPicker(key: string) {
 		pickerSearch = '';
+		pickerError = '';
 		const url = new URL(page.url);
 		url.searchParams.set('picker', key);
 		goto(url, { keepFocus: true, noScroll: true });
@@ -335,43 +364,31 @@
 		if (!picker) {
 			return;
 		}
-		const suggestion = file.name?.replace(/\.[^.]+$/, '').trim() ?? '';
+		const suggestion = suggestPhotoName(file.name);
 		const name = prompt("Nom de l'image :", suggestion)?.trim();
 		if (!name) {
 			return;
 		}
 		const id = fieldId(picker.pageId, 'picture', picker.key);
+		pickerError = '';
 		uploading[id] = true;
 		try {
-			const presign = await fetch('/admin/fichiers', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ name, mimeType: file.type, size: file.size }),
-			});
-			if (!presign.ok) {
-				throw new Error(await presign.text());
-			}
-			const { _id, url } = await presign.json();
-
-			const put = await fetch(url, { method: 'PUT', body: file });
-			if (!put.ok) {
-				throw new Error(await put.text());
-			}
+			const photoId = await uploadPendingImage(file, name);
 
 			const generated = await fetch('/admin/pages/photo', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ photoId: _id }),
+				body: JSON.stringify({ photoId }),
 			});
 			if (!generated.ok) {
-				throw new Error(await generated.text());
+				throw new Error(await readApiError(generated, "La photo n'a pas pu être enregistrée."));
 			}
 			const picture: PictureDoc = await generated.json();
 
 			cmsPhotos = [picture, ...cmsPhotos];
 			choosePicture(picture._id);
 		} catch (err) {
-			alert("Erreur lors de l'import : " + (err instanceof Error ? err.message : String(err)));
+			pickerError = err instanceof Error ? err.message : "Erreur lors de l'import de l'image.";
 		} finally {
 			uploading[id] = false;
 		}
@@ -560,7 +577,13 @@
 				class:bg-white={!active}
 			>
 				<span class="font-semibold">{p.name}</span>
-				<span class="text-xs opacity-70">{p._id}</span>
+				<span class="text-xs opacity-75">
+					{#if p._id === '/e-shop'}
+						{p._id} · {eshopProducts.length} produit{eshopProducts.length > 1 ? 's' : ''}
+					{:else}
+						{p._id}
+					{/if}
+				</span>
 			</a>
 		{/each}
 	</nav>
@@ -581,6 +604,99 @@
 				</div>
 				<a href={p._id} target="_blank" rel="noopener" class="link text-sm">Voir la page ↗</a>
 			</header>
+
+			{#if p._id === '/e-shop'}
+				<div class="flex flex-col gap-4 rounded-xl border border-sunray/40 bg-amber-50/50 p-5">
+					<div class="flex flex-wrap items-start justify-between gap-3">
+						<div>
+							<h3 class="text-lg font-bold text-oxford">Produits affichés sur la page Ventes</h3>
+							<p class="mt-1 text-sm text-gray-600">
+								Les articles de la boutique se gèrent dans l’onglet
+								<a href="/admin/produits" class="link font-semibold">Ventes / Produits</a>. Cliquez
+								sur un article pour modifier son prix, son stock ou ses photos.
+							</p>
+						</div>
+						<div class="flex flex-wrap items-center gap-2">
+							<a href="/admin/produits/nouveau" class="btn-sunray text-sm">+ Nouveau produit</a>
+							<a href="/admin/produits" class="btn text-sm">Gérer tous les produits →</a>
+						</div>
+					</div>
+
+					<div class="flex flex-wrap gap-2 text-xs font-semibold">
+						<span class="rounded-full bg-green-100 px-3 py-1 text-green-800">
+							{eshopStats.active} en vente
+						</span>
+						<span class="rounded-full bg-yellow-100 px-3 py-1 text-yellow-800">
+							{eshopStats.draft} brouillon{eshopStats.draft > 1 ? 's' : ''}
+						</span>
+						<span class="rounded-full bg-red-100 px-3 py-1 text-red-800">
+							{eshopStats.soldOut} épuisé{eshopStats.soldOut > 1 ? 's' : ''}
+						</span>
+					</div>
+
+					{#if eshopProducts.length > 0}
+						<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+							{#each eshopProducts.slice(0, 12) as product (product._id)}
+								<a
+									href="/admin/produits/{product._id}"
+									class="group flex flex-col overflow-hidden rounded-lg border border-gray-200 bg-white transition hover:border-sunray hover:shadow-sm"
+								>
+									<div
+										class="relative flex aspect-square items-center justify-center overflow-hidden bg-gray-100"
+									>
+										{#if product.coverPhoto}
+											<Picture
+												picture={product.coverPhoto}
+												fill
+												sizes="160px"
+												class="h-full w-full object-cover transition group-hover:scale-105"
+											/>
+										{:else}
+											<span class="px-2 text-center text-xs text-gray-400">Sans photo</span>
+										{/if}
+										{#if product.state === 'draft'}
+											<span
+												class="absolute right-1 top-1 rounded bg-yellow-500 px-1.5 py-0.5 text-[10px] font-bold text-white"
+											>
+												Brouillon
+											</span>
+										{:else if product.stock === 0}
+											<span
+												class="absolute right-1 top-1 rounded bg-red-500 px-1.5 py-0.5 text-[10px] font-bold text-white"
+											>
+												Épuisé
+											</span>
+										{:else}
+											<span
+												class="absolute right-1 top-1 rounded bg-green-600 px-1.5 py-0.5 text-[10px] font-bold text-white"
+											>
+												×{product.stock}
+											</span>
+										{/if}
+									</div>
+									<div class="p-2">
+										<div class="truncate text-xs font-semibold text-oxford">{product.name}</div>
+										<div class="text-xs text-gray-500">{product.price} €</div>
+									</div>
+								</a>
+							{/each}
+						</div>
+						{#if eshopProducts.length > 12}
+							<a href="/admin/produits" class="link self-start text-sm">
+								Voir les {eshopProducts.length - 12} autres produits →
+							</a>
+						{/if}
+					{:else}
+						<p class="text-sm text-gray-500">Aucun produit créé pour le moment.</p>
+					{/if}
+				</div>
+
+				<div class="border-t border-gray-100 pt-2">
+					<h3 class="text-sm font-bold uppercase tracking-wide text-gray-500">
+						Apparence &amp; référencement de la page Ventes
+					</h3>
+				</div>
+			{/if}
 
 			{#each sections as section (section.key)}
 				{#if !section.repeated}
@@ -683,12 +799,21 @@
 				{/if}
 				<input
 					type="file"
-					accept="image/*"
+					accept={ACCEPTED_IMAGE_INPUT}
 					class="hidden"
 					disabled={uploading[uploadingId]}
 					onchange={onFileChange}
 				/>
 			</label>
+
+			{#if pickerError}
+				<p
+					role="alert"
+					class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+				>
+					{pickerError}
+				</p>
+			{/if}
 
 			<div class="grid grid-cols-2 gap-3 overflow-y-auto sm:grid-cols-3 md:grid-cols-4">
 				<button

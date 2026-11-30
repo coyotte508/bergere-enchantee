@@ -1,19 +1,13 @@
-import colors from 'tailwindcss/colors';
-
 /** @type {import('tailwindcss').Config} */
 module.exports = {
 	content: ['./src/**/*.{html,js,svelte,ts}'],
 	theme: {
-		extend: {},
-		colors: {
-			white: colors.white,
-			blue: colors.blue,
-			red: colors.red,
-			gray: colors.gray,
-			black: colors.black,
-			oxford: '#0a274c',
-			sunray: '#d3a95a',
-			brunswick: '#1e4832',
+		extend: {
+			colors: {
+				oxford: '#0a274c',
+				sunray: '#d3a95a',
+				brunswick: '#1e4832',
+			},
 		},
 		fontFamily: {
 			aileron: ['Aileron', 'ui-sans-serif'],

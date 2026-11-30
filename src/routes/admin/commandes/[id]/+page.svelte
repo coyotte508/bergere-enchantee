@@ -1,10 +1,10 @@
 <script lang="ts">
 	import type { PageData, ActionData } from './$types';
 	import { getOrderStatusDisplay, getOrderStatusColor, ORDER_STATUSES } from '$lib/types/Order';
+	import { getProductKindLabel } from '$lib/types/Product';
 	import { enhance } from '$app/forms';
 
-	export let data: PageData;
-	export let form: ActionData;
+	let { data, form }: { data: PageData; form: ActionData } = $props();
 
 	function formatDate(date: Date | string): string {
 		const d = typeof date === 'string' ? new Date(date) : date;
@@ -99,14 +99,20 @@
 					<div class="border border-gray-200 rounded-lg p-4">
 						<div class="flex justify-between items-start">
 							<div class="flex-1">
-								<h3 class="font-medium text-gray-900">{item.productSnapshot.name}</h3>
+								<h3 class="font-medium text-gray-900">
+									<a href="/admin/produits/{item.productId}" class="link">
+										{item.productSnapshot.name}
+									</a>
+								</h3>
 								<p class="text-sm text-gray-600 mt-1">{item.productSnapshot.description}</p>
 								<div class="mt-2 text-sm text-gray-500">
-									<span class="inline-block mr-4">Type: {item.productSnapshot.kind}</span>
 									<span class="inline-block mr-4"
-										>Prix unitaire: {formatPrice(item.productSnapshot.price)}</span
+										>Type : {getProductKindLabel(item.productSnapshot.kind)}</span
 									>
-									<span class="inline-block">Quantité: {item.quantity}</span>
+									<span class="inline-block mr-4"
+										>Prix unitaire : {formatPrice(item.productSnapshot.price)}</span
+									>
+									<span class="inline-block">Quantité : {item.quantity}</span>
 								</div>
 								{#if item.productSnapshot.shippingPrice > 0}
 									<div class="mt-1 text-sm text-gray-500">

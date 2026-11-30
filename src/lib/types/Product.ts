@@ -19,3 +19,15 @@ export interface Product extends Timestamps {
 
 export const PRODUCT_KINDS = ['armchair', 'cushion', 'chair', 'couch', 'tufting'] as const;
 export type ProductKind = (typeof PRODUCT_KINDS)[number];
+
+export const PRODUCT_KIND_LABELS: Record<ProductKind, string> = {
+	armchair: 'Fauteuil',
+	chair: 'Chaise',
+	couch: 'Canapé',
+	cushion: 'Coussin',
+	tufting: 'Tufting',
+};
+
+export function getProductKindLabel(kind: string): string {
+	return PRODUCT_KIND_LABELS[kind as ProductKind] ?? kind;
+}

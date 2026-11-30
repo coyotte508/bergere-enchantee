@@ -265,3 +265,27 @@ if (!building) {
 		refreshPages().catch(console.error);
 	});
 }
+
+export interface PicturePageUsage {
+	pageId: string;
+	pageName: string;
+	fieldKey: string;
+}
+
+/**
+ * Returns a map of pictureId -> list of CMS pages/fields referencing that picture.
+ */
+export function getPicturePageUsages(): Record<string, PicturePageUsage[]> {
+	const usages: Record<string, PicturePageUsage[]> = {};
+	for (const p of Object.values(pages)) {
+		for (const [fieldKey, value] of Object.entries(p.pictures)) {
+			if (!value) continue;
+			(usages[value] ??= []).push({
+				pageId: p._id,
+				pageName: p.name,
+				fieldKey,
+			});
+		}
+	}
+	return usages;
+}

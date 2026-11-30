@@ -63,7 +63,7 @@ export function getClient(): MongoClient {
 
 export function getConnectPromise(): Promise<MongoClient | void> {
 	getClient();
-	return _connectPromise!;
+	return _connectPromise ?? Promise.resolve();
 }
 
 export function getDb(): Db {

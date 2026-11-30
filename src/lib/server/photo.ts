@@ -1,7 +1,7 @@
-import sharp from 'sharp';
+import sharp, { type Metadata } from 'sharp';
 import { collections, withTransaction } from '$lib/server/database';
 import type { ClientSession } from 'mongodb';
-import { error } from '@sveltejs/kit';
+import { error, isHttpError } from '@sveltejs/kit';
 import { getS3Client } from './s3';
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { env } from '$env/dynamic/private';
@@ -9,16 +9,10 @@ import * as mimeTypes from 'mime-types';
 import type { ImageData, Picture } from '$lib/types/Picture';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
-/**
- * Upload picture to S3 under different formats, and create a document in db.pictures.
- *
- * You can associate the picture to a product, and you can pass a callback called at the end that if it fails,
- * will cancel everything (remove from DB and S3)
- */
-export async function generatePicture(
-	photoId: string,
-	opts?: { productId?: string; cb?: (session: ClientSession) => Promise<void> }
-): Promise<void> {
+const INVALID_IMAGE_MESSAGE =
+	"L'image n'a pas pu être traitée (fichier endommagé ou format non supporté). Essayez de la réexporter.";
+
+async function processPendingUpload(photoId: string, pathPrefix: string) {
 	const pendingUpload = await collections.pendingUploads.findOne({ _id: photoId });
 
 	if (!pendingUpload) {
@@ -47,66 +41,75 @@ export async function generatePicture(
 
 	const buffer = Buffer.from(await res.arrayBuffer());
 
-	await s3client.send(
-		new DeleteObjectCommand({
-			Bucket: pendingUpload.storage.bucket,
-			Key: pendingUpload.storage.key,
-		})
-	);
+	const image = sharp(buffer, { autoOrient: true });
+	let meta: Metadata;
+	try {
+		meta = await image.metadata();
+	} catch (err) {
+		console.error('sharp metadata failed', err);
+		throw error(400, INVALID_IMAGE_MESSAGE);
+	}
 
-	const image = sharp(buffer);
-	const { width, height, format } = await image.metadata();
+	const width = meta.autoOrient?.width ?? meta.width;
+	const height = meta.autoOrient?.height ?? meta.height;
+	const format = meta.format;
 
 	if (!width || !height) {
-		throw error(400, 'Invalid image: no height or width');
+		throw error(400, INVALID_IMAGE_MESSAGE);
 	}
 
 	if (!format) {
-		throw error(400, 'Invalid image format');
+		throw error(400, INVALID_IMAGE_MESSAGE);
 	}
 
 	const mime = mimeTypes.lookup(format);
 
 	if (!mime) {
-		throw error(400, 'Invalid image format: ' + format);
+		throw error(400, 'Format d’image non supporté : ' + format);
 	}
 
 	const extension = '.' + mimeTypes.extension(mime);
 
 	const uploadedKeys: string[] = [];
 
-	const pathPrefix = picturePrefix(opts?.productId);
-
-	const path = `${pathPrefix}${photoId}${extension}`;
-
-	await s3client.send(
-		new PutObjectCommand({
-			Bucket: bucket,
-			Key: path,
-			Body: buffer,
-			ContentType: mime,
-		})
-	);
-	uploadedKeys.push(path);
-
-	const original = {
-		key: path,
-		width,
-		height,
-		size: buffer.length,
+	const cleanupUploaded = async () => {
+		await Promise.all(
+			uploadedKeys.map((key) =>
+				s3client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key })).catch(console.error)
+			)
+		);
 	};
 
-	const formats: ImageData[] = [];
+	const cleanupPending = async () => {
+		await s3client
+			.send(
+				new DeleteObjectCommand({
+					Bucket: pendingUpload.storage.bucket,
+					Key: pendingUpload.storage.key,
+				})
+			)
+			.catch(console.error);
+		await collections.pendingUploads.deleteOne({ _id: photoId }).catch(console.error);
+	};
 
 	try {
+		const formats: ImageData[] = [];
+
 		if (width <= 2048 && height <= 2048) {
+			let converted: Buffer;
+			try {
+				converted = await image.clone().toFormat('webp').toBuffer();
+			} catch (err) {
+				console.error('sharp webp conversion failed', err);
+				throw error(400, INVALID_IMAGE_MESSAGE);
+			}
+
 			const key = `${pathPrefix}${photoId}-${width}x${height}.webp`;
-			const buffer = await image.toFormat('webp').toBuffer();
 			await s3client.send(
 				new PutObjectCommand({
 					Bucket: bucket,
 					Key: key,
-					Body: buffer,
+					Body: converted,
 					ContentType: 'image/webp',
 				})
 			);
@@ -117,19 +120,28 @@ export async function generatePicture(
 				width,
 				height,
 				key,
-				size: buffer.length,
+				size: converted.length,
 			});
 		}
 
 		for (const size of [2048, 1024, 512, 256, 128]) {
 			if (width > size || height > size) {
-				const buffer = await image
-					.resize(width > height ? { width: size } : { height: size })
-					.toFormat('webp')
-					.toBuffer();
-
-				// Is it possible to get the new width and height as an intermediate step of the above call instead?
-				const { width: newWidth, height: newHeight } = await sharp(buffer).metadata();
+				let converted: Buffer;
+				let newWidth: number | undefined;
+				let newHeight: number | undefined;
+				try {
+					const out = await image
+						.clone()
+						.resize(width > height ? { width: size } : { height: size })
+						.toFormat('webp')
+						.toBuffer({ resolveWithObject: true });
+					converted = out.data;
+					newWidth = out.info.width;
+					newHeight = out.info.height;
+				} catch (err) {
+					console.error('sharp resize failed', err);
+					throw error(400, INVALID_IMAGE_MESSAGE);
+				}
 
 				if (!newWidth || !newHeight) {
 					throw error(500, 'Could not get resized width and height');
@@ -140,7 +152,7 @@ export async function generatePicture(
 					new PutObjectCommand({
 						Bucket: bucket,
 						Key: key,
-						Body: buffer,
+						Body: converted,
 						ContentType: 'image/webp',
 					})
 				);
@@ -151,38 +163,149 @@ export async function generatePicture(
 					width: newWidth,
 					height: newHeight,
 					key,
-					size: buffer.length,
+					size: converted.length,
 				});
 			}
 		}
 
+		const path = `${pathPrefix}${photoId}${extension}`;
+		await s3client.send(
+			new PutObjectCommand({
+				Bucket: bucket,
+				Key: path,
+				Body: buffer,
+				ContentType: mime,
+			})
+		);
+		uploadedKeys.push(path);
+
+		const original: ImageData = {
+			key: path,
+			width,
+			height,
+			size: buffer.length,
+		};
+
+		return {
+			pendingUpload,
+			original,
+			formats,
+			cleanupUploaded,
+			cleanupPending,
+		};
+	} catch (err) {
+		await cleanupUploaded();
+		if (isHttpError(err)) {
+			throw err;
+		}
+		throw err;
+	}
+}
+
+/**
+ * Upload picture to S3 under different formats, and create a document in db.pictures.
+ *
+ * You can associate the picture to a product, and you can pass a callback called at the end that if it fails,
+ * will cancel everything (remove from DB and S3)
+ */
+export async function generatePicture(
+	photoId: string,
+	opts?: { productId?: string; cb?: (session: ClientSession) => Promise<void> }
+): Promise<Picture> {
+	const pathPrefix = picturePrefix(opts?.productId);
+	const { pendingUpload, original, formats, cleanupUploaded, cleanupPending } =
+		await processPendingUpload(photoId, pathPrefix);
+
+	const now = new Date();
+	const pictureDoc: Picture = {
+		_id: photoId,
+		name: pendingUpload.name,
+		storage: {
+			original,
+			formats,
+		},
+		...(opts?.productId && { productId: opts.productId }),
+		createdAt: now,
+		updatedAt: now,
+	};
+
+	try {
 		await withTransaction(async (session) => {
-			await collections.pictures.insertOne(
-				{
-					_id: photoId,
-					name: pendingUpload.name,
-					storage: {
-						original,
-						formats,
-					},
-					...(opts?.productId && { productId: opts.productId }),
-					createdAt: new Date(),
-					updatedAt: new Date(),
-				},
-				{ session }
-			);
+			await collections.pictures.insertOne(pictureDoc, { session });
 
 			if (opts?.cb) {
 				await opts.cb(session);
 			}
 		});
 	} catch (err) {
-		// Remove uploaded files
-		for (const key of uploadedKeys) {
-			s3client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key })).catch();
-		}
+		await cleanupUploaded();
 		throw err;
 	}
+
+	await cleanupPending();
+	return pictureDoc;
+}
+
+/**
+ * Replace the underlying image files of an existing Picture in-place, preserving its _id,
+ * productId, createdAt (order), and any page references.
+ */
+export async function replacePicture(
+	pictureId: Picture['_id'],
+	newPendingPhotoId: string
+): Promise<Picture> {
+	const existing = await collections.pictures.findOne({ _id: pictureId });
+
+	if (!existing) {
+		throw error(404, 'Photo non trouvée');
+	}
+
+	const pathPrefix = picturePrefix(existing.productId);
+	const { original, formats, cleanupUploaded, cleanupPending } = await processPendingUpload(
+		newPendingPhotoId,
+		pathPrefix
+	);
+
+	let updated: Picture | null;
+	try {
+		updated = await collections.pictures.findOneAndUpdate(
+			{ _id: pictureId },
+			{
+				$set: {
+					storage: {
+						original,
+						formats,
+					},
+					updatedAt: new Date(),
+				},
+			},
+			{ returnDocument: 'after' }
+		);
+	} catch (err) {
+		await cleanupUploaded();
+		throw err;
+	}
+
+	if (!updated) {
+		await cleanupUploaded();
+		throw error(404, 'Photo non trouvée');
+	}
+
+	await cleanupPending();
+
+	// Delete old S3 files (best-effort)
+	const s3client = getS3Client();
+	const bucket = env.S3_BUCKET;
+	if (bucket) {
+		const oldKeys = [existing.storage.original.key, ...existing.storage.formats.map((f) => f.key)];
+		await Promise.all(
+			oldKeys.map((key) =>
+				s3client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key })).catch(console.error)
+			)
+		);
+	}
+
+	return updated;
 }
 
 export async function deletePicture(pictureId: Picture['_id']) {

@@ -1,7 +1,11 @@
 // Run with Node >= 22.18: node --test tests/photoUpload.test.ts
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readPhotoUpload } from '../src/lib/utils/photoUpload.ts';
+import {
+	readPhotoUpload,
+	suggestPhotoName,
+	validateImageFile,
+} from '../src/lib/utils/photoUpload.ts';
 
 function form(
 	name = 'Fauteuil fleuri',
@@ -34,21 +38,39 @@ test('rejects missing, empty, whitespace-only, non-string and overlong names', (
 	assert.equal(readPhotoUpload(form('a'.repeat(255))).error, undefined);
 });
 
-test('rejects missing, empty and non-JPEG files with French feedback', () => {
+test('accepts standard web image formats and rejects unsupported or empty files', () => {
 	const data = form();
 	data.delete('photo');
-	assert.match(readPhotoUpload(data).error ?? '', /sélectionner un fichier JPEG/);
+	assert.match(readPhotoUpload(data).error ?? '', /sélectionner une image/);
 	data.set('photo', 'not a file');
 	assert.ok(readPhotoUpload(data).error);
 	assert.match(
 		readPhotoUpload(form('Photo', new File([], 'empty.jpg', { type: 'image/jpeg' }))).error ?? '',
 		/vide/
 	);
+
+	for (const [ext, type] of [
+		['jpg', 'image/jpeg'],
+		['png', 'image/png'],
+		['webp', 'image/webp'],
+		['avif', 'image/avif'],
+		['gif', 'image/gif'],
+	]) {
+		const res = validateImageFile(new File(['img'], `photo.${ext}`, { type }));
+		assert.equal(res.error, undefined, `expected ${type} to be accepted`);
+	}
+
 	assert.match(
-		readPhotoUpload(form('Photo', new File(['png'], 'photo.png', { type: 'image/png' }))).error ??
-			'',
-		/format JPEG/
+		readPhotoUpload(form('Photo', new File(['pdf'], 'doc.pdf', { type: 'application/pdf' })))
+			.error ?? '',
+		/Format non supporté/
 	);
+});
+
+test('suggests a clean photo name from filenames', () => {
+	assert.equal(suggestPhotoName('fauteuil_bleu-01.jpg'), 'fauteuil bleu 01');
+	assert.equal(suggestPhotoName('   .png', 'Fallback'), 'Fallback');
+	assert.equal(suggestPhotoName(undefined, 'Coussin'), 'Coussin');
 });
 
 test('matches the upload endpoint’s 20 MB size limit', () => {

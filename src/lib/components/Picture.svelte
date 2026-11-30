@@ -106,16 +106,20 @@
 		computedHeight !== null ? `height: ${computedHeight}px;` : ''
 	} ${style};`;
 	$: sizeHint =
-		matchedWidth !== null && !maxWidth ? matchedWidth : computedWidth ?? maxComputedWidth;
+		matchedWidth !== null && !maxWidth ? matchedWidth : (computedWidth ?? maxComputedWidth);
+	$: versionQuery = picture?.updatedAt ? `?v=${new Date(picture.updatedAt).getTime()}` : '';
 </script>
 
-{#if picture}
+{#if picture && picture.storage.formats.length > 0}
 	<img
 		alt={picture.name}
 		width={picture.storage.formats[0].width}
 		height={picture.storage.formats[0].height}
 		srcset={picture.storage.formats
-			.map((format) => `/photos/raw/${picture?._id}/format/${format.width} ${format.width}w`)
+			.map(
+				(format) =>
+					`/photos/raw/${picture?._id}/format/${format.width}${versionQuery} ${format.width}w`
+			)
 			.join(', ')}
 		sizes={sizeHint !== null ? `${sizeHint}px` : undefined}
 		class={className}

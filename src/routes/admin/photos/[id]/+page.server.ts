@@ -1,26 +1,50 @@
 import { collections, withTransaction } from '$lib/server/database';
-import { error, redirect } from '@sveltejs/kit';
+import { getPicturePageUsages } from '$lib/server/page';
+import { error, fail, redirect } from '@sveltejs/kit';
 import type { PageServerLoad, Actions } from './$types';
 import { getS3Client } from '$lib/server/s3';
 import { env } from '$env/dynamic/private';
 
 export const load: PageServerLoad = async ({ params }) => {
-	const picture = await collections.pictures.findOne({ _id: params.id });
+	const [picture, products] = await Promise.all([
+		collections.pictures.findOne({ _id: params.id }),
+		collections.products
+			.find({}, { projection: { _id: 1, name: 1, state: 1 } })
+			.sort({ name: 1 })
+			.toArray(),
+	]);
 
 	if (!picture) {
 		throw error(404, 'Photo non trouvée');
 	}
 
+	const linkedProduct = picture.productId
+		? (products.find((p) => p._id === picture.productId) ?? null)
+		: null;
+	const usages = getPicturePageUsages()[params.id] ?? [];
+
 	return {
 		photo: picture,
+		products,
+		linkedProduct,
+		usages,
 	};
 };
 
 export const actions: Actions = {
-	update: async function (input) {
-		const name = String((await input.request.formData()).get('name'));
-		await collections.pictures.updateOne(
-			{ _id: input.params.id },
+	update: async function ({ request, params }) {
+		const formData = await request.formData();
+		const name = String(formData.get('name') ?? '').trim();
+
+		if (!name) {
+			return fail(400, { error: 'Le nom de la photo ne peut pas être vide.' });
+		}
+		if (name.length > 255) {
+			return fail(400, { error: 'Le nom ne doit pas dépasser 255 caractères.' });
+		}
+
+		const res = await collections.pictures.updateOne(
+			{ _id: params.id },
 			{
 				$set: {
 					name,
@@ -29,13 +53,59 @@ export const actions: Actions = {
 			}
 		);
 
-		return {};
+		if (!res.matchedCount) {
+			throw error(404, 'Photo non trouvée');
+		}
+
+		return { saved: 'name' as const };
 	},
+
+	linkProduct: async function ({ request, params }) {
+		const formData = await request.formData();
+		const productId = String(formData.get('productId') ?? '').trim();
+
+		if (productId) {
+			const product = await collections.products.findOne(
+				{ _id: productId },
+				{ projection: { _id: 1 } }
+			);
+			if (!product) {
+				return fail(404, { error: 'Produit introuvable.' });
+			}
+
+			const res = await collections.pictures.updateOne(
+				{ _id: params.id },
+				{
+					$set: {
+						productId,
+						updatedAt: new Date(),
+					},
+				}
+			);
+			if (!res.matchedCount) {
+				throw error(404, 'Photo non trouvée');
+			}
+		} else {
+			const res = await collections.pictures.updateOne(
+				{ _id: params.id },
+				{
+					$unset: { productId: '' },
+					$set: { updatedAt: new Date() },
+				}
+			);
+			if (!res.matchedCount) {
+				throw error(404, 'Photo non trouvée');
+			}
+		}
+
+		return { saved: 'product' as const };
+	},
+
 	delete: async function ({ params }) {
 		const picture = await collections.pictures.findOne({ _id: params.id });
 
 		if (!picture) {
-			throw error(404);
+			throw error(404, 'Photo non trouvée');
 		}
 
 		await withTransaction(async (session) => {
@@ -61,7 +131,7 @@ export const actions: Actions = {
 
 		throw redirect(
 			303,
-			picture?.productId ? '/admin/produits/' + picture.productId : '/admin/photos'
+			picture.productId ? '/admin/produits/' + picture.productId : '/admin/photos'
 		);
 	},
 };
