@@ -18,9 +18,10 @@
 			<a href={pictureLink(product.photos[photoIndex])} target="_blank">
 				<Picture
 					picture={product.photos[photoIndex]}
+					fill
 					sizes="(min-width: 1152px) 576px, (max-width: 1024px) 100vw, 50vw"
 					title="Cliquez pour voir la photo entière"
-					class="max-w-full max-h-md lg:max-h-[36rem] rounded-3xl"
+					class="h-auto w-auto max-w-full max-h-[28rem] lg:max-h-[36rem] object-contain rounded-3xl"
 				/>
 			</a>
 			{#if product.photos.length > 1}
@@ -28,6 +29,8 @@
 					{#each product.photos as photo, i (photo._id)}
 						<Picture
 							picture={photo}
+							fill
+							sizes="64px"
 							style="border-color: #865716"
 							class="w-16 h-16 object-cover cursor-pointer box-border {i === photoIndex
 								? 'border-4'
